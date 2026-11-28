@@ -98,10 +98,13 @@ runs:
       env:
         IN: ${{ inputs.in }}
         MOCK_ARGS: ${{ inputs.mock-args }}
+        OUT: ${{ inputs.out }}
       run: |
         # runs for the rest of the job, answering the service's outbound calls;
         # MOCK_ARGS is split into words on purpose, like a command line
-        nohup proxymock mock --in "$IN" --log-to proxymock-mock.log --health-port 4199 $MOCK_ARGS \
+        # the replay grades Mock fidelity and Data layer from the calls the mock writes here
+        mkdir -p "$OUT-mocks"
+        nohup proxymock mock --in "$IN" --out "$OUT-mocks" --log-to proxymock-mock.log --health-port 4199 $MOCK_ARGS \
           > proxymock-mock-output.log 2>&1 &
         mock_pid=$!
         # The service can connect to a mapped port the moment it starts, so wait for the mock.
@@ -124,12 +127,16 @@ runs:
         APP_PORT: ${{ inputs.app-port }}
         TEST_AGAINST: ${{ inputs.test-against }}
         TEST_CONFIG: ${{ inputs.test-config }}
+        MOCK: ${{ inputs.mock }}
         FAIL_IF: ${{ inputs.fail-if }}
         OUT: ${{ inputs.out }}
         JUNIT: ${{ inputs.junit }}
       run: |
         args=(replay --in "$IN" --test-against "${TEST_AGAINST:-localhost:$APP_PORT}" --out "$OUT" --junit "$JUNIT" --log-to proxymock-replay.log)
-        if [ -n "$TEST_CONFIG" ]; then args+=(--test-config "$TEST_CONFIG"); fi
+        if [ -n "$TEST_CONFIG" ]; then
+          args+=(--test-config "$TEST_CONFIG")
+          if [ "$MOCK" = "true" ]; then args+=(--mocks-out "$OUT-mocks"); fi
+        fi
         while IFS= read -r gate; do
           gate="$(echo "$gate" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
           if [ -n "$gate" ]; then args+=(--fail-if "$gate"); fi
@@ -174,6 +181,7 @@ runs:
         name: ${{ inputs.artifact-name }}
         path: |
           ${{ inputs.working-directory }}/${{ inputs.out }}
+          ${{ inputs.working-directory }}/${{ inputs.out }}-mocks
           ${{ inputs.working-directory }}/${{ inputs.junit }}
           ${{ inputs.working-directory }}/proxymock-*.log
         if-no-files-found: ignore
