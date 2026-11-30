@@ -79,3 +79,50 @@ jobs:
           test "$OUTCOME" = failure
           test "$RESULT" = failed
           grep -q 'proxymock replay: failed' "$SUMMARY"
+
+  # The same service's page, checked by a Playwright journey instead of the
+  # recorded requests.
+  browser-passes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: replay
+        uses: ./
+        with:
+          api-key: ${{ secrets.SPEEDSCALE_API_KEY }}
+          in: test/recording
+          app-command: node test/app/server.js
+          mock: 'false'
+          browser: test/journeys
+          artifact-name: proxymock-replay-browser-passes
+      - name: The journey passed
+        env:
+          RESULT: ${{ steps.replay.outputs.result }}
+          JUNIT: ${{ steps.replay.outputs.junit }}
+        run: |
+          test "$RESULT" = passed
+          grep -q 'shopper sees the items' "$JUNIT"
+
+  browser-fails:
+    runs-on: ubuntu-latest
+    env:
+      BROKEN: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - id: replay
+        uses: ./
+        continue-on-error: true
+        with:
+          api-key: ${{ secrets.SPEEDSCALE_API_KEY }}
+          in: test/recording
+          app-command: node test/app/server.js
+          mock: 'false'
+          browser: test/journeys
+          artifact-name: proxymock-replay-browser-fails
+      - name: The journey failed the step
+        env:
+          OUTCOME: ${{ steps.replay.outcome }}
+          RESULT: ${{ steps.replay.outputs.result }}
+        run: |
+          test "$OUTCOME" = failure
+          test "$RESULT" = failed

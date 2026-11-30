@@ -65,6 +65,24 @@ The built-in `regression` test config fails the job when a request's status code
 
 Each line of `fail-if` is one `proxymock replay --fail-if` condition. Fields that change on every run, such as ids and timestamps, are not counted as changes. See [Replay verdicts](https://docs.speedscale.com/proxymock/guides/replay-verdicts/) for how a response is compared.
 
+## Browser journeys
+
+Point `browser` at a directory of Playwright journeys to run them against your frontend instead of replaying the recorded requests. A `playwright.config` at the journeys' root is honored. With `mock`, the browser's traffic goes through `proxymock mock`, so the frontend's API calls are answered from the recording:
+
+```yaml
+      - uses: speedscale/proxymock-action@v1
+        with:
+          api-key: ${{ secrets.SPEEDSCALE_API_KEY }}
+          in: proxymock/recorded-frontend
+          app-command: npm run preview -- --port 4173
+          app-port: 4173
+          browser: e2e/journeys
+          browser-engines: chromium,webkit
+          browser-retries: 1
+```
+
+The action installs the journeys' npm dependencies and the Playwright browsers the run needs first; set `browser-install: false` if an earlier step already did. A failed journey fails the job, a journey that passed only on a retry is reported flaky, and the traces, screenshots and videos Playwright kept go into the artifact. To split journeys across jobs, give each job its own `browser-shard`, such as `1/4` to `4/4` from a matrix. `browser-engines`, `browser-devices`, `browser-retries`, `browser-fail-on-flaky`, `browser-video` and `browser-shard` need proxymock v2.5.1523 or newer. See [Browser journeys](https://docs.speedscale.com/guides/browser-journeys/) for writing them.
+
 ## Inputs
 
 | Input | Default | Description |
@@ -85,6 +103,15 @@ Each line of `fail-if` is one `proxymock replay --fail-if` condition. Fields tha
 | `webhook-url` | | Slack incoming webhook or JSON webhook to post a failed result to. |
 | `upload-artifact` | `true` | Keep the results, the JUnit report and the logs as an artifact. |
 | `artifact-name` | `proxymock-replay` | Name of that artifact. |
+| `browser` | | Directory of Playwright journeys to run against the frontend instead of the recorded requests. |
+| `browser-install` | `true` | Install the journeys' npm dependencies and Playwright browsers first. |
+| `browser-engines` | | Browsers to run every journey in, comma separated, such as `chromium,firefox,webkit`. |
+| `browser-devices` | | Playwright devices to run every journey on, comma separated, such as `iPhone 15,Pixel 7`. |
+| `browser-retries` | journeys' config | Retries for a failed journey; one that passes on a retry is reported flaky. |
+| `browser-fail-on-flaky` | `false` | Count a journey that passed only on a retry as failed. |
+| `browser-video` | journeys' config | `off`, `on`, `retain-on-failure` or `on-first-retry`. |
+| `browser-shard` | | One share of the journeys as `INDEX/TOTAL`, such as `2/4`. |
+| `browser-args` | | More `proxymock replay` flags, such as `--browser-viewport 1280x720`. |
 | `version` | latest | proxymock version to install, such as `v2.5.1476`. |
 | `working-directory` | `.` | Directory to run in. |
 
