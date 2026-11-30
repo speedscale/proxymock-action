@@ -1,0 +1,7 @@
+{
+  "name": "proxymock-action-journeys",
+  "private": true,
+  "devDependencies": {
+    "@playwright/test": "1.62.1"
+  }
+}

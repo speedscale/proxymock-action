@@ -54,6 +54,33 @@ inputs:
   artifact-name:
     description: Name of that artifact.
     default: proxymock-replay
+  browser:
+    description: Directory of Playwright journeys (spec files) to run instead of replaying the recorded tests, relative to working-directory. test-against (or app-command) is then the frontend. A playwright.config at its root is honored. With mock, the browser's traffic goes through proxymock mock, so the frontend's API calls are answered from the recording.
+    default: ''
+  browser-install:
+    description: With browser, install the journeys' npm dependencies and the Playwright browsers the run needs before the replay.
+    default: 'true'
+  browser-engines:
+    description: With browser, run every journey in each of these browsers, comma separated, such as chromium,firefox,webkit.
+    default: ''
+  browser-devices:
+    description: With browser, run every journey on each of these Playwright devices, comma separated, such as iPhone 15,Pixel 7.
+    default: ''
+  browser-retries:
+    description: With browser, retry a failed journey up to this many times; one that passes on a retry is reported flaky. Defaults to the journeys' config.
+    default: ''
+  browser-fail-on-flaky:
+    description: With browser, count a journey that passed only on a retry as failed.
+    default: 'false'
+  browser-video:
+    description: With browser, record video - off, on, retain-on-failure or on-first-retry. Defaults to the journeys' config.
+    default: ''
+  browser-shard:
+    description: With browser, run one share of the journeys as INDEX/TOTAL, such as 2/4, to split them across jobs.
+    default: ''
+  browser-args:
+    description: With browser, more proxymock replay flags, such as --browser-viewport 1280x720 --browser-locale de-DE.
+    default: ''
   version:
     description: proxymock version to install, such as v2.5.1476. Defaults to the latest.
     default: ''
@@ -90,6 +117,17 @@ runs:
         sh -c "$(curl -Lfs https://downloads.speedscale.com/proxymock/install-proxymock)" -- "$PROXYMOCK_VERSION"
         echo "$HOME/.speedscale" >> "$GITHUB_PATH"
         "$HOME/.speedscale/proxymock" init --api-key "$SPEEDSCALE_API_KEY"
+
+    - name: Install the journeys' browsers
+      if: inputs.browser != '' && inputs.browser-install == 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}/${{ inputs.browser }}
+      env:
+        ENGINES: ${{ inputs.browser-engines }}
+      run: |
+        if [ -f package-lock.json ]; then npm ci; elif [ -f package.json ]; then npm install; fi
+        # the browsers the run names, else every one the journeys' config may use
+        npx playwright install --with-deps $(echo "$ENGINES" | tr ',' ' ')
 
     - name: Mock dependencies
       if: inputs.mock == 'true'
@@ -131,8 +169,31 @@ runs:
         FAIL_IF: ${{ inputs.fail-if }}
         OUT: ${{ inputs.out }}
         JUNIT: ${{ inputs.junit }}
+        BROWSER: ${{ inputs.browser }}
+        BROWSER_ENGINES: ${{ inputs.browser-engines }}
+        BROWSER_DEVICES: ${{ inputs.browser-devices }}
+        BROWSER_RETRIES: ${{ inputs.browser-retries }}
+        BROWSER_FAIL_ON_FLAKY: ${{ inputs.browser-fail-on-flaky }}
+        BROWSER_VIDEO: ${{ inputs.browser-video }}
+        BROWSER_SHARD: ${{ inputs.browser-shard }}
+        BROWSER_ARGS: ${{ inputs.browser-args }}
       run: |
         args=(replay --in "$IN" --test-against "${TEST_AGAINST:-localhost:$APP_PORT}" --out "$OUT" --junit "$JUNIT" --log-to proxymock-replay.log)
+        if [ -n "$BROWSER" ]; then
+          args+=(--browser "$BROWSER")
+          # proxymock mock's proxy answers the frontend's API calls from the recording
+          if [ "$MOCK" = "true" ]; then args+=(--browser-proxy http://localhost:4140 --browser-ignore-https-errors); fi
+          if [ -n "$BROWSER_ENGINES" ]; then args+=(--browser-engines "$BROWSER_ENGINES"); fi
+          if [ -n "$BROWSER_DEVICES" ]; then args+=(--browser-devices "$BROWSER_DEVICES"); fi
+          if [ -n "$BROWSER_RETRIES" ]; then args+=(--browser-retries "$BROWSER_RETRIES"); fi
+          if [ "$BROWSER_FAIL_ON_FLAKY" = "true" ]; then args+=(--browser-fail-on-flaky); fi
+          if [ -n "$BROWSER_VIDEO" ]; then args+=(--browser-video "$BROWSER_VIDEO"); fi
+          if [ -n "$BROWSER_SHARD" ]; then args+=(--browser-shard "$BROWSER_SHARD"); fi
+          # BROWSER_ARGS is split into words on purpose, like a command line
+          if [ -n "$BROWSER_ARGS" ]; then read -r -a extra <<< "$BROWSER_ARGS"; args+=("${extra[@]}"); fi
+          # traces, screenshots and videos land here, beside the results, so the artifact keeps them
+          export SPEEDSCALE_BROWSER_WORK_DIR="$PWD/$OUT-browser"
+        fi
         if [ -n "$TEST_CONFIG" ]; then
           args+=(--test-config "$TEST_CONFIG")
           if [ "$MOCK" = "true" ]; then args+=(--mocks-out "$OUT-mocks"); fi
@@ -182,6 +243,7 @@ runs:
         path: |
           ${{ inputs.working-directory }}/${{ inputs.out }}
           ${{ inputs.working-directory }}/${{ inputs.out }}-mocks
+          ${{ inputs.working-directory }}/${{ inputs.out }}-browser/test-results
           ${{ inputs.working-directory }}/${{ inputs.junit }}
           ${{ inputs.working-directory }}/proxymock-*.log
         if-no-files-found: ignore
