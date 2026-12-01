@@ -113,6 +113,10 @@ jobs:
 
 The action keeps each passing run in the Actions cache, and heal compares a failure with the newest one, from the pull request or else its base branch. Run the workflow on your default branch too, as above, so a new pull request has a passing run to compare with. Pull requests opened with the workflow's token do not start workflows themselves; push to the branch or reopen the pull request to run checks on it. `heal` needs a proxymock release that has `proxymock journeys heal --pr`; with an older one, the heal step leaves a warning and the job's result is unchanged.
 
+### Review changed screenshots in a pull request
+
+Journeys that call `toHaveScreenshot` fail when the page no longer matches its baseline image. The summary and the pull request comment list each changed screenshot, and the artifact keeps the expected, actual and diff images under `<out>/browser-artifacts`. With `screenshots-pr: true`, the action also opens a pull request with the images the journeys took as the new baselines, from `proxymock/screenshots/<branch>` into the branch that failed. GitHub shows the old and new image side by side in its changed files. Merging it accepts them; closing it rejects them, and the journeys keep failing until the page is fixed. It needs `contents: write` and `pull-requests: write`, and a proxymock release that has `proxymock journeys screenshots accept --pr`.
+
 ## Inputs
 
 | Input | Default | Description |
@@ -142,6 +146,7 @@ The action keeps each passing run in the Actions cache, and heal compares a fail
 | `browser-video` | journeys' config | `off`, `on`, `retain-on-failure` or `on-first-retry`. |
 | `browser-shard` | | One share of the journeys as `INDEX/TOTAL`, such as `2/4`. |
 | `browser-args` | | More `proxymock replay` flags, such as `--browser-viewport 1280x720`. |
+| `screenshots-pr` | `false` | When journeys fail on a screenshot comparison, open a pull request with the new images as baselines: merge to accept, close to reject. |
 | `heal` | `false` | When a journey fails because its element moved, open a pull request with the healed locator. Needs `contents: write` and `pull-requests: write`. |
 | `version` | latest | proxymock version to install, such as `v2.5.1476`. |
 | `working-directory` | `.` | Directory to run in. |
