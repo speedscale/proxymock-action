@@ -178,8 +178,11 @@ runs:
         IN: ${{ inputs.in }}
         APP_COMMAND: ${{ inputs.app-command }}
         APP_PORT: ${{ inputs.app-port }}
+        TEST_AGAINST: ${{ inputs.test-against }}
         # a deployment_status run, such as a preview finishing, tests the deployment
-        TEST_AGAINST: ${{ inputs.test-against != '' && inputs.test-against || (inputs.app-command == '' && github.event.deployment_status.environment_url || '') }}
+        DEPLOY_URL: ${{ github.event.deployment_status.environment_url }}
+        DEPLOY_ENV: ${{ github.event.deployment.environment }}
+        DEPLOY_PRODUCTION: ${{ github.event.deployment.production_environment }}
         TEST_CONFIG: ${{ inputs.test-config }}
         MOCK: ${{ inputs.mock }}
         FAIL_IF: ${{ inputs.fail-if }}
@@ -194,7 +197,19 @@ runs:
         BROWSER_SHARD: ${{ inputs.browser-shard }}
         BROWSER_ARGS: ${{ inputs.browser-args }}
       run: |
-        args=(replay --in "$IN" --test-against "${TEST_AGAINST:-localhost:$APP_PORT}" --out "$OUT" --junit "$JUNIT" --log-to proxymock-replay.log)
+        if [ -z "$TEST_AGAINST" ] && [ -z "$APP_COMMAND" ] && [ -n "$DEPLOY_URL" ]; then
+          # never a production deployment unless test-against names it: the
+          # replay sends recorded requests, writes included
+          deploy_env="$(printf '%s' "$DEPLOY_ENV" | tr '[:upper:]' '[:lower:]')"
+          if [ "$DEPLOY_PRODUCTION" = "true" ] || [ "${deploy_env#production}" != "$deploy_env" ]; then
+            echo "::error::This deployment ($DEPLOY_ENV) is production; proxymock replays only preview deployments by default. Filter production out in the workflow's if, or set test-against to replay against it on purpose."
+            exit 1
+          fi
+          TEST_AGAINST="$DEPLOY_URL"
+        fi
+        TEST_AGAINST="${TEST_AGAINST:-localhost:$APP_PORT}"
+        echo "test-against=$TEST_AGAINST" >> "$GITHUB_OUTPUT"
+        args=(replay --in "$IN" --test-against "$TEST_AGAINST" --out "$OUT" --junit "$JUNIT" --log-to proxymock-replay.log)
         if [ -n "$BROWSER" ]; then
           args+=(--browser "$BROWSER")
           # proxymock mock's proxy answers the frontend's API calls from the recording
@@ -270,8 +285,7 @@ runs:
         BROWSER: ${{ inputs.browser }}
         APP_COMMAND: ${{ inputs.app-command }}
         APP_PORT: ${{ inputs.app-port }}
-        # a deployment_status run, such as a preview finishing, tests the deployment
-        TEST_AGAINST: ${{ inputs.test-against != '' && inputs.test-against || (inputs.app-command == '' && github.event.deployment_status.environment_url || '') }}
+        TEST_AGAINST: ${{ steps.replay.outputs.test-against }}
       run: |
         if [ ! -f "$OUT-passing/browser-journey-results.json" ]; then
           echo "::notice::No passing run of the journeys is cached yet, so heal has nothing to compare the failure with. It can heal once the journeys have passed on this branch or its base."

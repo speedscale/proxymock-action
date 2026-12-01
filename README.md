@@ -98,7 +98,11 @@ permissions:
 
 jobs:
   journeys:
-    if: github.event.deployment_status.state == 'success'
+    # previews only, once they are up: never production
+    if: >-
+      github.event.deployment_status.state == 'success' &&
+      github.event.deployment.production_environment != true &&
+      !startsWith(github.event.deployment.environment, 'production')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -110,7 +114,7 @@ jobs:
           check: true
 ```
 
-The `if` waits for the deployment to be ready. `mock: false` lets the preview's own backend answer; leave `mock` on to answer the frontend's API calls from the recording. A preview behind deployment protection needs its bypass header, for example `extraHTTPHeaders` in the journeys' `playwright.config` set from a secret in the job's environment. `check` and the pull request lookup need a proxymock release with `proxymock ci check`.
+The `if` waits for the deployment to be ready and skips production deployments, which would get the recorded requests, writes included, with mocks off; adjust it if your host names production differently. The action also refuses to test a deployment marked production unless `test-against` names it. `mock: false` lets the preview's own backend answer; leave `mock` on to answer the frontend's API calls from the recording. A preview behind deployment protection needs its bypass header, for example `extraHTTPHeaders` in the journeys' `playwright.config` set from a secret in the job's environment. `check` and the pull request lookup need a proxymock release with `proxymock ci check`.
 
 ### Heal moved elements as a pull request
 
@@ -154,7 +158,7 @@ Journeys that call `toHaveScreenshot` fail when the page no longer matches its b
 | `in` | `proxymock` | Recorded traffic to replay and to answer the dependencies from: the proxymock workspace by default, whose results are left out. |
 | `app-command` | | Command that starts your service. Leave empty to replay against a service already running at `test-against`. |
 | `app-port` | `8080` | Port your service listens on. |
-| `test-against` | `localhost:<app-port>` | Address to replay against. On a `deployment_status` run with no `app-command`, the deployment's URL. |
+| `test-against` | `localhost:<app-port>` | Address to replay against. On a `deployment_status` run with no `app-command`, the deployment's URL, unless it is a production deployment. |
 | `mock` | `true` | Answer the service's outbound calls from the recording. The service starts once the mock is ready, checked on port 4199. |
 | `mock-args` | | More arguments for `proxymock mock`, such as `--map 65432=postgres://localhost:5432`. |
 | `test-config` | `regression` | Test config to replay with. |
