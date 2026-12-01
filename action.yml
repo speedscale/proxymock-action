@@ -87,6 +87,9 @@ inputs:
   screenshots-pr:
     description: With browser, when journeys fail on a screenshot comparison (toHaveScreenshot), open a pull request with the images they took as the new baselines, or update the one an earlier run opened. Merging it accepts them; closing it rejects them and the journeys keep failing. Needs contents write and pull-requests write, and a proxymock release with journeys screenshots accept --pr.
     default: 'false'
+  check:
+    description: Report the result as a GitHub check run named proxymock on the commit the run tested (a pull request's head, or the deployed commit of a deployment_status run), with the summary on its page. Needs checks write, and a proxymock release with ci check.
+    default: 'false'
   version:
     description: proxymock version to install, such as v2.5.1476. Defaults to the latest.
     default: ''
@@ -175,7 +178,8 @@ runs:
         IN: ${{ inputs.in }}
         APP_COMMAND: ${{ inputs.app-command }}
         APP_PORT: ${{ inputs.app-port }}
-        TEST_AGAINST: ${{ inputs.test-against }}
+        # a deployment_status run, such as a preview finishing, tests the deployment
+        TEST_AGAINST: ${{ inputs.test-against != '' && inputs.test-against || (inputs.app-command == '' && github.event.deployment_status.environment_url || '') }}
         TEST_CONFIG: ${{ inputs.test-config }}
         MOCK: ${{ inputs.mock }}
         FAIL_IF: ${{ inputs.fail-if }}
@@ -266,7 +270,8 @@ runs:
         BROWSER: ${{ inputs.browser }}
         APP_COMMAND: ${{ inputs.app-command }}
         APP_PORT: ${{ inputs.app-port }}
-        TEST_AGAINST: ${{ inputs.test-against }}
+        # a deployment_status run, such as a preview finishing, tests the deployment
+        TEST_AGAINST: ${{ inputs.test-against != '' && inputs.test-against || (inputs.app-command == '' && github.event.deployment_status.environment_url || '') }}
       run: |
         if [ ! -f "$OUT-passing/browser-journey-results.json" ]; then
           echo "::notice::No passing run of the journeys is cached yet, so heal has nothing to compare the failure with. It can heal once the journeys have passed on this branch or its base."
@@ -325,8 +330,17 @@ runs:
           echo "New screenshot baselines to review: $pr" >> "$GITHUB_STEP_SUMMARY"
         fi
 
+    - name: Report a check
+      if: always() && inputs.check == 'true' && steps.replay.outputs.exit-code != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        OUT: ${{ inputs.out }}
+      run: proxymock ci check "$OUT" || echo "::warning::proxymock could not report the check; the result is in the job summary"
+
     - name: Comment on the pull request
-      if: always() && inputs.comment == 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
+      if: always() && inputs.comment == 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target' || github.event_name == 'deployment_status')
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:

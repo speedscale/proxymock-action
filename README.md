@@ -83,6 +83,35 @@ Point `browser` at a directory of Playwright journeys to run them against your f
 
 The action installs the journeys' npm dependencies and the Playwright browsers the run needs first; set `browser-install: false` if an earlier step already did. A failed journey fails the job, a journey that passed only on a retry is reported flaky, and the traces, screenshots and videos Playwright kept go into the artifact. To split journeys across jobs, give each job its own `browser-shard`, such as `1/4` to `4/4` from a matrix. `browser-engines`, `browser-devices`, `browser-retries`, `browser-fail-on-flaky`, `browser-video` and `browser-shard` need proxymock v2.5.1523 or newer. See [Browser journeys](https://docs.speedscale.com/guides/browser-journeys/) for writing them.
 
+### Preview deployments
+
+To test each pull request's preview deployment instead of starting the app in the job, run the workflow on `deployment_status`. Hosts such as Vercel and Netlify report their previews to GitHub as deployments. When `test-against` and `app-command` are empty, a `deployment_status` run tests the deployment's URL, comments on its pull request, and with `check: true` reports a check named proxymock on the deployed commit:
+
+```yaml
+on:
+  deployment_status:
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: write
+
+jobs:
+  journeys:
+    if: github.event.deployment_status.state == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: speedscale/proxymock-action@v1
+        with:
+          api-key: ${{ secrets.SPEEDSCALE_API_KEY }}
+          browser: e2e/journeys
+          mock: false
+          check: true
+```
+
+The `if` waits for the deployment to be ready. `mock: false` lets the preview's own backend answer; leave `mock` on to answer the frontend's API calls from the recording. A preview behind deployment protection needs its bypass header, for example `extraHTTPHeaders` in the journeys' `playwright.config` set from a secret in the job's environment. `check` and the pull request lookup need a proxymock release with `proxymock ci check`.
+
 ### Heal moved elements as a pull request
 
 When a redesign moves a button or link, journeys fail on a locator that no longer finds its element. With `heal: true`, the action runs [`proxymock journeys heal`](https://docs.speedscale.com/guides/browser-journeys/explore-and-heal/) after a failed browser replay. It accepts a new locator only when the journey then passes and makes the same API calls as in the newest run where it passed. The fix comes back as a pull request into the branch that failed, from the branch `proxymock/heal/<branch>`, and a later run updates that pull request instead of opening another.
@@ -125,7 +154,7 @@ Journeys that call `toHaveScreenshot` fail when the page no longer matches its b
 | `in` | `proxymock` | Recorded traffic to replay and to answer the dependencies from: the proxymock workspace by default, whose results are left out. |
 | `app-command` | | Command that starts your service. Leave empty to replay against a service already running at `test-against`. |
 | `app-port` | `8080` | Port your service listens on. |
-| `test-against` | `localhost:<app-port>` | Address to replay against. |
+| `test-against` | `localhost:<app-port>` | Address to replay against. On a `deployment_status` run with no `app-command`, the deployment's URL. |
 | `mock` | `true` | Answer the service's outbound calls from the recording. The service starts once the mock is ready, checked on port 4199. |
 | `mock-args` | | More arguments for `proxymock mock`, such as `--map 65432=postgres://localhost:5432`. |
 | `test-config` | `regression` | Test config to replay with. |
@@ -147,6 +176,7 @@ Journeys that call `toHaveScreenshot` fail when the page no longer matches its b
 | `browser-shard` | | One share of the journeys as `INDEX/TOTAL`, such as `2/4`. |
 | `browser-args` | | More `proxymock replay` flags, such as `--browser-viewport 1280x720`. |
 | `screenshots-pr` | `false` | When journeys fail on a screenshot comparison, open a pull request with the new images as baselines: merge to accept, close to reject. |
+| `check` | `false` | Report the result as a check run named proxymock on the tested commit. Needs `checks: write`. |
 | `heal` | `false` | When a journey fails because its element moved, open a pull request with the healed locator. Needs `contents: write` and `pull-requests: write`. |
 | `version` | latest | proxymock version to install, such as `v2.5.1476`. |
 | `working-directory` | `.` | Directory to run in. |
