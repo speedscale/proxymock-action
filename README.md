@@ -83,6 +83,36 @@ Point `browser` at a directory of Playwright journeys to run them against your f
 
 The action installs the journeys' npm dependencies and the Playwright browsers the run needs first; set `browser-install: false` if an earlier step already did. A failed journey fails the job, a journey that passed only on a retry is reported flaky, and the traces, screenshots and videos Playwright kept go into the artifact. To split journeys across jobs, give each job its own `browser-shard`, such as `1/4` to `4/4` from a matrix. `browser-engines`, `browser-devices`, `browser-retries`, `browser-fail-on-flaky`, `browser-video` and `browser-shard` need proxymock v2.5.1523 or newer. See [Browser journeys](https://docs.speedscale.com/guides/browser-journeys/) for writing them.
 
+### Heal moved elements as a pull request
+
+When a redesign moves a button or link, journeys fail on a locator that no longer finds its element. With `heal: true`, the action runs [`proxymock journeys heal`](https://docs.speedscale.com/guides/browser-journeys/explore-and-heal/) after a failed browser replay. It accepts a new locator only when the journey then passes and makes the same API calls as in the newest run where it passed. The fix comes back as a pull request into the branch that failed, from the branch `proxymock/heal/<branch>`, and a later run updates that pull request instead of opening another.
+
+```yaml
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  journeys:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: speedscale/proxymock-action@v1
+        with:
+          api-key: ${{ secrets.SPEEDSCALE_API_KEY }}
+          app-command: npm run preview
+          app-port: 4173
+          browser: e2e/journeys
+          heal: true
+```
+
+The action keeps each passing run in the Actions cache, and heal compares a failure with the newest one, from the pull request or else its base branch. Run the workflow on your default branch too, as above, so a new pull request has a passing run to compare with. Pull requests opened with the workflow's token do not start workflows themselves; push to the branch or reopen the pull request to run checks on it. `heal` needs a proxymock release that has `proxymock journeys heal --pr`; with an older one, the heal step leaves a warning and the job's result is unchanged.
+
 ## Inputs
 
 | Input | Default | Description |
@@ -112,6 +142,7 @@ The action installs the journeys' npm dependencies and the Playwright browsers t
 | `browser-video` | journeys' config | `off`, `on`, `retain-on-failure` or `on-first-retry`. |
 | `browser-shard` | | One share of the journeys as `INDEX/TOTAL`, such as `2/4`. |
 | `browser-args` | | More `proxymock replay` flags, such as `--browser-viewport 1280x720`. |
+| `heal` | `false` | When a journey fails because its element moved, open a pull request with the healed locator. Needs `contents: write` and `pull-requests: write`. |
 | `version` | latest | proxymock version to install, such as `v2.5.1476`. |
 | `working-directory` | `.` | Directory to run in. |
 

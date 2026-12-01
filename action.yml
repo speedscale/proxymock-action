@@ -81,6 +81,9 @@ inputs:
   browser-args:
     description: With browser, more proxymock replay flags, such as --browser-viewport 1280x720 --browser-locale de-DE.
     default: ''
+  heal:
+    description: With browser, when a journey fails because an element it clicks moved, run proxymock journeys heal and open a pull request with the new locator, or update the one an earlier run opened. Heal compares the failure with the newest run where the journeys passed, which the action keeps in the Actions cache. Needs contents write and pull-requests write, and a proxymock release with journeys heal --pr.
+    default: 'false'
   version:
     description: proxymock version to install, such as v2.5.1476. Defaults to the latest.
     default: ''
@@ -101,6 +104,9 @@ outputs:
   summary-json:
     description: Path of the machine-readable summary, replay-summary.json.
     value: ${{ steps.replay.outputs.summary-json }}
+  heal-pull-request:
+    description: With heal, the pull request heal opened or updated, if it healed a journey.
+    value: ${{ steps.heal.outputs.pull-request }}
   junit:
     description: Path of the JUnit report.
     value: ${{ steps.replay.outputs.junit }}
@@ -217,6 +223,76 @@ runs:
           echo "junit=$JUNIT"
         } >> "$GITHUB_OUTPUT"
 
+    - name: Keep the passing journeys for heal
+      if: inputs.heal == 'true' && inputs.browser != '' && steps.replay.outputs.exit-code == '0'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        OUT: ${{ inputs.out }}
+      run: rm -rf "$OUT-passing" && cp -R "$OUT" "$OUT-passing"
+
+    - name: Cache the passing journeys
+      if: inputs.heal == 'true' && inputs.browser != '' && steps.replay.outputs.exit-code == '0'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ inputs.working-directory }}/${{ inputs.out }}-passing
+        key: proxymock-journeys-passing-${{ github.job }}-${{ inputs.browser }}-${{ inputs.browser-shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+    - name: Restore the newest passing journeys
+      if: inputs.heal == 'true' && inputs.browser != '' && steps.replay.outputs.exit-code != '0'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ inputs.working-directory }}/${{ inputs.out }}-passing
+        # never an exact match: this job's newest passing run of these journeys
+        # (and shard) on this branch, else on the base branch
+        key: proxymock-journeys-passing-${{ github.job }}-${{ inputs.browser }}-${{ inputs.browser-shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: proxymock-journeys-passing-${{ github.job }}-${{ inputs.browser }}-${{ inputs.browser-shard }}-
+
+    - name: Heal the journeys
+      id: heal
+      if: inputs.heal == 'true' && inputs.browser != '' && steps.replay.outputs.exit-code != '0'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        IN: ${{ inputs.in }}
+        OUT: ${{ inputs.out }}
+        BROWSER: ${{ inputs.browser }}
+        APP_COMMAND: ${{ inputs.app-command }}
+        APP_PORT: ${{ inputs.app-port }}
+        TEST_AGAINST: ${{ inputs.test-against }}
+      run: |
+        if [ ! -f "$OUT-passing/browser-journey-results.json" ]; then
+          echo "::notice::No passing run of the journeys is cached yet, so heal has nothing to compare the failure with. It can heal once the journeys have passed on this branch or its base."
+          exit 0
+        fi
+        url="${TEST_AGAINST:-localhost:$APP_PORT}"
+        case "$url" in *://*) probe="$url" ;; *) probe="http://$url" ;; esac
+        if [ -n "$APP_COMMAND" ]; then
+          # the replay stopped the frontend; heal needs it again
+          setsid sh -c "$APP_COMMAND" > proxymock-heal-app.log 2>&1 &
+          app=$!
+          trap 'kill -TERM -- "-$app" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 60); do
+            if curl -s -o /dev/null "$probe"; then break; fi
+            sleep 1
+          done
+        fi
+        set +e
+        proxymock journeys heal --in "$IN" --browser "$BROWSER" --url "$url" --baseline "$OUT-passing" --pr --json > proxymock-heal.json 2> proxymock-heal.log
+        code=$?
+        set -e
+        if [ "$code" -ne 0 ]; then
+          echo "::warning::proxymock journeys heal could not propose a fix: $(tail -1 proxymock-heal.log)"
+          exit 0
+        fi
+        pr="$(jq -r '.pullRequest.url // empty' proxymock-heal.json)"
+        echo "pull-request=$pr" >> "$GITHUB_OUTPUT"
+        if [ -n "$pr" ]; then
+          echo "::notice::proxymock healed $(jq '[.heals[] | select(.status == "healed")] | length' proxymock-heal.json) journey step(s): $pr"
+          echo "Healed journeys: $pr" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
     - name: Comment on the pull request
       if: always() && inputs.comment == 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
       shell: bash
@@ -246,6 +322,7 @@ runs:
           ${{ inputs.working-directory }}/${{ inputs.out }}-browser/test-results
           ${{ inputs.working-directory }}/${{ inputs.junit }}
           ${{ inputs.working-directory }}/proxymock-*.log
+          ${{ inputs.working-directory }}/proxymock-heal.json
         if-no-files-found: ignore
 
     - name: Fail when the replay failed
