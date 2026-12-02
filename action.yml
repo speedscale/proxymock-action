@@ -81,6 +81,15 @@ inputs:
   browser-args:
     description: With browser, more proxymock replay flags, such as --browser-viewport 1280x720 --browser-locale de-DE.
     default: ''
+  heal:
+    description: With browser, when a journey fails because an element it clicks moved, run proxymock journeys heal and open a pull request with the new locator, or update the one an earlier run opened. Heal compares the failure with the newest run where the journeys passed, which the action keeps in the Actions cache. Needs contents write and pull-requests write, and a proxymock release with journeys heal --pr.
+    default: 'false'
+  screenshots-pr:
+    description: With browser, when journeys fail on a screenshot comparison (toHaveScreenshot), open a pull request with the images they took as the new baselines, or update the one an earlier run opened. Merging it accepts them; closing it rejects them and the journeys keep failing. Needs contents write and pull-requests write, and a proxymock release with journeys screenshots accept --pr.
+    default: 'false'
+  check:
+    description: Report the result as a GitHub check run named proxymock on the commit the run tested (a pull request's head, or the deployed commit of a deployment_status run), with the summary on its page. Needs checks write, and a proxymock release with ci check.
+    default: 'false'
   version:
     description: proxymock version to install, such as v2.5.1476. Defaults to the latest.
     default: ''
@@ -101,6 +110,12 @@ outputs:
   summary-json:
     description: Path of the machine-readable summary, replay-summary.json.
     value: ${{ steps.replay.outputs.summary-json }}
+  heal-pull-request:
+    description: With heal, the pull request heal opened or updated, if it healed a journey.
+    value: ${{ steps.heal.outputs.pull-request }}
+  screenshots-pull-request:
+    description: With screenshots-pr, the pull request with the new screenshot baselines, if any screenshot changed.
+    value: ${{ steps.screenshots.outputs.pull-request }}
   junit:
     description: Path of the JUnit report.
     value: ${{ steps.replay.outputs.junit }}
@@ -164,6 +179,10 @@ runs:
         APP_COMMAND: ${{ inputs.app-command }}
         APP_PORT: ${{ inputs.app-port }}
         TEST_AGAINST: ${{ inputs.test-against }}
+        # a deployment_status run, such as a preview finishing, tests the deployment
+        DEPLOY_URL: ${{ github.event.deployment_status.environment_url }}
+        DEPLOY_ENV: ${{ github.event.deployment.environment }}
+        DEPLOY_PRODUCTION: ${{ github.event.deployment.production_environment }}
         TEST_CONFIG: ${{ inputs.test-config }}
         MOCK: ${{ inputs.mock }}
         FAIL_IF: ${{ inputs.fail-if }}
@@ -178,7 +197,19 @@ runs:
         BROWSER_SHARD: ${{ inputs.browser-shard }}
         BROWSER_ARGS: ${{ inputs.browser-args }}
       run: |
-        args=(replay --in "$IN" --test-against "${TEST_AGAINST:-localhost:$APP_PORT}" --out "$OUT" --junit "$JUNIT" --log-to proxymock-replay.log)
+        if [ -z "$TEST_AGAINST" ] && [ -z "$APP_COMMAND" ] && [ -n "$DEPLOY_URL" ]; then
+          # never a production deployment unless test-against names it: the
+          # replay sends recorded requests, writes included
+          deploy_env="$(printf '%s' "$DEPLOY_ENV" | tr '[:upper:]' '[:lower:]')"
+          if [ "$DEPLOY_PRODUCTION" = "true" ] || [ "${deploy_env#production}" != "$deploy_env" ]; then
+            echo "::error::This deployment ($DEPLOY_ENV) is production; proxymock replays only preview deployments by default. Filter production out in the workflow's if, or set test-against to replay against it on purpose."
+            exit 1
+          fi
+          TEST_AGAINST="$DEPLOY_URL"
+        fi
+        TEST_AGAINST="${TEST_AGAINST:-localhost:$APP_PORT}"
+        echo "test-against=$TEST_AGAINST" >> "$GITHUB_OUTPUT"
+        args=(replay --in "$IN" --test-against "$TEST_AGAINST" --out "$OUT" --junit "$JUNIT" --log-to proxymock-replay.log)
         if [ -n "$BROWSER" ]; then
           args+=(--browser "$BROWSER")
           # proxymock mock's proxy answers the frontend's API calls from the recording
@@ -217,8 +248,113 @@ runs:
           echo "junit=$JUNIT"
         } >> "$GITHUB_OUTPUT"
 
+    - name: Keep the passing journeys for heal
+      if: inputs.heal == 'true' && inputs.browser != '' && steps.replay.outputs.exit-code == '0'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        OUT: ${{ inputs.out }}
+      run: rm -rf "$OUT-passing" && cp -R "$OUT" "$OUT-passing"
+
+    - name: Cache the passing journeys
+      if: inputs.heal == 'true' && inputs.browser != '' && steps.replay.outputs.exit-code == '0'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ inputs.working-directory }}/${{ inputs.out }}-passing
+        key: proxymock-journeys-passing-${{ github.job }}-${{ inputs.browser }}-${{ inputs.browser-shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+    - name: Restore the newest passing journeys
+      if: inputs.heal == 'true' && inputs.browser != '' && steps.replay.outputs.exit-code != '0'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ inputs.working-directory }}/${{ inputs.out }}-passing
+        # never an exact match: this job's newest passing run of these journeys
+        # (and shard) on this branch, else on the base branch
+        key: proxymock-journeys-passing-${{ github.job }}-${{ inputs.browser }}-${{ inputs.browser-shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: proxymock-journeys-passing-${{ github.job }}-${{ inputs.browser }}-${{ inputs.browser-shard }}-
+
+    - name: Heal the journeys
+      id: heal
+      if: inputs.heal == 'true' && inputs.browser != '' && steps.replay.outputs.exit-code != '0'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        IN: ${{ inputs.in }}
+        OUT: ${{ inputs.out }}
+        BROWSER: ${{ inputs.browser }}
+        APP_COMMAND: ${{ inputs.app-command }}
+        APP_PORT: ${{ inputs.app-port }}
+        TEST_AGAINST: ${{ steps.replay.outputs.test-against }}
+      run: |
+        if [ ! -f "$OUT-passing/browser-journey-results.json" ]; then
+          echo "::notice::No passing run of the journeys is cached yet, so heal has nothing to compare the failure with. It can heal once the journeys have passed on this branch or its base."
+          exit 0
+        fi
+        url="${TEST_AGAINST:-localhost:$APP_PORT}"
+        case "$url" in *://*) probe="$url" ;; *) probe="http://$url" ;; esac
+        if [ -n "$APP_COMMAND" ]; then
+          # the replay stopped the frontend; heal needs it again
+          setsid sh -c "$APP_COMMAND" > proxymock-heal-app.log 2>&1 &
+          app=$!
+          trap 'kill -TERM -- "-$app" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 60); do
+            if curl -s -o /dev/null "$probe"; then break; fi
+            sleep 1
+          done
+        fi
+        set +e
+        proxymock journeys heal --in "$IN" --browser "$BROWSER" --url "$url" --baseline "$OUT-passing" --pr --json > proxymock-heal.json 2> proxymock-heal.log
+        code=$?
+        set -e
+        if [ "$code" -ne 0 ]; then
+          echo "::warning::proxymock journeys heal could not propose a fix: $(tail -1 proxymock-heal.log)"
+          exit 0
+        fi
+        pr="$(jq -r '.pullRequest.url // empty' proxymock-heal.json)"
+        echo "pull-request=$pr" >> "$GITHUB_OUTPUT"
+        if [ -n "$pr" ]; then
+          echo "::notice::proxymock healed $(jq '[.heals[] | select(.status == "healed")] | length' proxymock-heal.json) journey step(s): $pr"
+          echo "Healed journeys: $pr" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Propose the new screenshots
+      id: screenshots
+      if: inputs.screenshots-pr == 'true' && inputs.browser != '' && steps.replay.outputs.exit-code != '0'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        OUT: ${{ inputs.out }}
+        BROWSER: ${{ inputs.browser }}
+      run: |
+        if [ ! -f "$OUT/screenshot-review.json" ]; then exit 0; fi
+        set +e
+        proxymock journeys screenshots accept "$OUT" --browser "$BROWSER" --pr > proxymock-screenshots.log 2>&1
+        code=$?
+        set -e
+        if [ "$code" -ne 0 ]; then
+          echo "::warning::proxymock could not propose the new screenshots: $(tail -1 proxymock-screenshots.log)"
+          exit 0
+        fi
+        pr="$(grep -o 'https://[^ ]*' proxymock-screenshots.log | head -1)"
+        echo "pull-request=$pr" >> "$GITHUB_OUTPUT"
+        if [ -n "$pr" ]; then
+          echo "::notice::Screenshots changed; merge to accept the new baselines, close to reject: $pr"
+          echo "New screenshot baselines to review: $pr" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Report a check
+      if: always() && inputs.check == 'true' && steps.replay.outputs.exit-code != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        OUT: ${{ inputs.out }}
+      run: proxymock ci check "$OUT" || echo "::warning::proxymock could not report the check; the result is in the job summary"
+
     - name: Comment on the pull request
-      if: always() && inputs.comment == 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
+      if: always() && inputs.comment == 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target' || github.event_name == 'deployment_status')
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -246,6 +382,7 @@ runs:
           ${{ inputs.working-directory }}/${{ inputs.out }}-browser/test-results
           ${{ inputs.working-directory }}/${{ inputs.junit }}
           ${{ inputs.working-directory }}/proxymock-*.log
+          ${{ inputs.working-directory }}/proxymock-heal.json
         if-no-files-found: ignore
 
     - name: Fail when the replay failed
