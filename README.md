@@ -1,12 +1,12 @@
 # proxymock replay action
 
-Replay recorded traffic against your service on every pull request, with its dependencies mocked from the same recording, and fail the job when the service stops answering the way it did.
+An API can return HTTP 200 and still send the wrong data. In [our test service](test/app/server.js), `GET /items` returns `desk lamp` instead of `lamp` when `BROKEN=1`. The [test workflow](.github/workflows/test.yml) catches that change with the response check below.
 
 The action installs [proxymock](https://proxymock.io), starts `proxymock mock` for the service's outbound calls, starts your service, replays the recording against it, and comments on the pull request with the result. The replay also writes a JUnit report and a job summary, and the results are kept as a workflow artifact.
 
 ## Usage
 
-Record your service's traffic with `proxymock record` and commit the recording, then add a workflow:
+Run `proxymock record` against a known-good build. Review the expected responses and remove sensitive data before you commit the recording. This workflow checks both HTTP status and response body on pull requests.
 
 ```yaml
 name: proxymock
@@ -31,6 +31,7 @@ jobs:
           api-key: ${{ secrets.SPEEDSCALE_API_KEY }}
           app-command: ./start-your-service
           app-port: 8080
+          fail-if: requests.response-match-pct < 100
 ```
 
 Add your proxymock API key as the repository secret `SPEEDSCALE_API_KEY`. `proxymock ci init github` writes this workflow for you.
