@@ -66,6 +66,8 @@ The built-in `regression` test config fails the job when a request's status code
 
 Each line of `fail-if` is one `proxymock replay --fail-if` condition.
 
+[Run the Node.js order example locally](https://speedscale.com/blog/choose-api-regression-test-data/?utm_source=github&utm_medium=referral&utm_campaign=order_regression&utm_content=action_readme#reproduce-the-order-regression-locally) to see why the response check matters. Creating an order still returns HTTP 201 and reading it still returns HTTP 200. Both responses say `pending` where the recording says `created`, so `requests.response-match-pct < 100` fails the replay.
+
 ### How bodies are compared
 
 - Values that look generated, such as UUIDs and ISO 8601 timestamps, are not counted as changes.
