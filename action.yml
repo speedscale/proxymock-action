@@ -1,5 +1,5 @@
 name: proxymock replay
-description: Replay recorded traffic against your service with its dependencies mocked, gate the job on the result, and comment on the pull request.
+description: Check pull requests for API regressions with Speedscale. Replay recorded requests, mock dependencies and compare responses.
 author: Speedscale
 branding:
   icon: repeat
