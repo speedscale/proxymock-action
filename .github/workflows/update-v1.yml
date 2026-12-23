@@ -1,0 +1,29 @@
+name: Update v1
+
+on:
+  release:
+    types: [published, released]
+  workflow_dispatch:
+
+concurrency: update-v1
+
+jobs:
+  update:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'release' && !github.event.release.prerelease &&
+       !github.event.release.draft && startsWith(github.event.release.tag_name, 'v1.'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Move v1 to the highest stable 1.x release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          bash .github/update-v1.sh < "$RUNNER_TEMP/releases.json"

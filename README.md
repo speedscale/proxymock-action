@@ -214,7 +214,9 @@ The results directory holds a failure bundle for each failed request, with the r
 
 ## Versions
 
-Pin `@v1` for the latest compatible release, or a full tag such as `@v1.0.0`. The action installs the latest proxymock unless `version` names one.
+Use `@v1` to get the latest stable 1.x action release on each run. To keep the action fixed, use a full tag such as `@v1.3.1`. The action installs the latest proxymock unless `version` names one.
+
+When you publish a stable `v1.x.y` release on GitHub, the **Update v1** workflow moves `v1` forward automatically. To retry a missed update, run **Update v1** from `main` in the Actions tab.
 
 ## License
 
