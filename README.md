@@ -6,7 +6,7 @@ The action installs [proxymock](https://proxymock.io), starts `proxymock mock` f
 
 ## Usage
 
-Run `proxymock record` against a known-good build. Review the expected responses and remove sensitive data before you commit the recording. This workflow checks both HTTP status and response body on pull requests.
+Run `proxymock record` against a known-good build. Review the expected responses and remove sensitive data before you commit the recording. This workflow checks the HTTP status and response body of each replayed request on pull requests. Some fields are skipped: see [How bodies are compared](#how-bodies-are-compared).
 
 ```yaml
 name: proxymock
@@ -34,7 +34,7 @@ jobs:
           fail-if: requests.response-match-pct < 100
 ```
 
-Add your proxymock API key as the repository secret `SPEEDSCALE_API_KEY`. `proxymock ci init github` writes this workflow for you.
+Add your proxymock API key as the repository secret `SPEEDSCALE_API_KEY`. `proxymock ci init github` writes a similar workflow without the `fail-if` line. Add that line yourself, or a changed body will not fail the job.
 
 ## Databases
 
@@ -64,7 +64,15 @@ The built-in `regression` test config fails the job when a request's status code
             latency.p95 > 250
 ```
 
-Each line of `fail-if` is one `proxymock replay --fail-if` condition. Fields that change on every run, such as ids and timestamps, are not counted as changes. See [Replay verdicts](https://docs.speedscale.com/proxymock/guides/replay-verdicts/) for how a response is compared.
+Each line of `fail-if` is one `proxymock replay --fail-if` condition.
+
+### How bodies are compared
+
+- Values that look generated, such as UUIDs and ISO 8601 timestamps, are not counted as changes.
+- When an endpoint is called three or more times, a field whose value differs between those calls is skipped. If you record `/things/1` to `/things/4`, a wrong `name` on one of them can pass. Assert on fields like that in your own tests.
+- A sequential ID or an epoch timestamp on an endpoint called once or twice counts as a change, so the job can fail on unchanged code. Run the workflow on a known-good build and look at what it reports before you make it a required check.
+
+See [Replay verdicts](https://docs.speedscale.com/proxymock/guides/replay-verdicts/) for the full rules.
 
 ## Browser journeys
 
