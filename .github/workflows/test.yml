@@ -113,6 +113,31 @@ jobs:
           test "$RESULT" = passed
           grep -q 'shopper sees the items' "$JUNIT"
 
+  # On a pull request the journey runs or is left out, by what the pull request
+  # changes; either way it is reported. A push always runs it.
+  browser-affected:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: replay
+        uses: ./
+        with:
+          api-key: ${{ secrets.SPEEDSCALE_API_KEY }}
+          in: test/recording
+          app-command: node test/app/server.js
+          mock: 'false'
+          browser: test/journeys
+          browser-affected: 'true'
+          comment: 'false'
+          artifact-name: proxymock-replay-browser-affected
+      - name: The journey is accounted for
+        env:
+          RESULT: ${{ steps.replay.outputs.result }}
+          JUNIT: ${{ steps.replay.outputs.junit }}
+        run: |
+          test "$RESULT" = passed
+          grep -q 'shopper sees the items' "$JUNIT"
+
   browser-fails:
     runs-on: ubuntu-latest
     env:

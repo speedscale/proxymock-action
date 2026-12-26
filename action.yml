@@ -78,6 +78,9 @@ inputs:
   browser-shard:
     description: With browser, run one share of the journeys as INDEX/TOTAL, such as 2/4, to split them across jobs.
     default: ''
+  browser-affected:
+    description: With browser, on a pull request, run only the journeys its changes can affect, and list the ones left out and why in the summary and the comment. A journey that cannot be judged runs. It goes by the source files, API calls and pages each journey reached when it last passed, which the action keeps in the Actions cache, so run the workflow on the default branch too. Not with browser-shard. Needs a proxymock release with journeys affected.
+    default: 'false'
   browser-args:
     description: With browser, more proxymock replay flags, such as --browser-viewport 1280x720 --browser-locale de-DE.
     default: ''
@@ -170,6 +173,16 @@ runs:
         done
         echo "::error::proxymock mock was not ready after 60 seconds"; tail -20 proxymock-mock-output.log; exit 1
 
+    - name: Restore the newest passing journeys to choose by
+      if: inputs.browser-affected == 'true' && inputs.browser != '' && github.event_name == 'pull_request'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ inputs.working-directory }}/${{ inputs.out }}-passing
+        # never an exact match: the newest full passing run of these journeys on
+        # this pull request, else on its base branch
+        key: proxymock-journeys-passing-${{ github.job }}-${{ inputs.browser }}-${{ inputs.browser-shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: proxymock-journeys-passing-${{ github.job }}-${{ inputs.browser }}-${{ inputs.browser-shard }}-
+
     - name: Replay
       id: replay
       shell: bash
@@ -196,6 +209,7 @@ runs:
         BROWSER_VIDEO: ${{ inputs.browser-video }}
         BROWSER_SHARD: ${{ inputs.browser-shard }}
         BROWSER_ARGS: ${{ inputs.browser-args }}
+        BROWSER_AFFECTED: ${{ inputs.browser-affected == 'true' && github.event_name == 'pull_request' }}
       run: |
         if [ -z "$TEST_AGAINST" ] && [ -z "$APP_COMMAND" ] && [ -n "$DEPLOY_URL" ]; then
           # never a production deployment unless test-against names it: the
@@ -220,6 +234,15 @@ runs:
           if [ "$BROWSER_FAIL_ON_FLAKY" = "true" ]; then args+=(--browser-fail-on-flaky); fi
           if [ -n "$BROWSER_VIDEO" ]; then args+=(--browser-video "$BROWSER_VIDEO"); fi
           if [ -n "$BROWSER_SHARD" ]; then args+=(--browser-shard "$BROWSER_SHARD"); fi
+          if [ "$BROWSER_AFFECTED" = "true" ]; then
+            args+=(--browser-affected --browser-passing-run "$OUT-passing")
+            # the changes are counted from the commit shared with the base branch,
+            # which a shallow checkout lacks; without it every journey runs
+            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+              git fetch --quiet --unshallow origin "+refs/heads/$GITHUB_BASE_REF:refs/remotes/origin/$GITHUB_BASE_REF" "$GITHUB_SHA" \
+                || echo "::warning::Could not fetch the history the changes are counted from, so every journey runs. Set fetch-depth: 0 on actions/checkout."
+            fi
+          fi
           # BROWSER_ARGS is split into words on purpose, like a command line
           if [ -n "$BROWSER_ARGS" ]; then read -r -a extra <<< "$BROWSER_ARGS"; args+=("${extra[@]}"); fi
           # traces, screenshots and videos land here, beside the results, so the artifact keeps them
@@ -240,16 +263,20 @@ runs:
         set -e
         result=passed
         if [ "$code" -ne 0 ]; then result=failed; fi
+        # a run that left journeys out does not show what all of them reach
+        whole=true
+        if grep -q '"leftOut"' "$OUT/replay-summary.json" 2>/dev/null; then whole=false; fi
         {
           echo "exit-code=$code"
+          echo "whole=$whole"
           echo "result=$result"
           echo "summary=$OUT/replay-summary.md"
           echo "summary-json=$OUT/replay-summary.json"
           echo "junit=$JUNIT"
         } >> "$GITHUB_OUTPUT"
 
-    - name: Keep the passing journeys for heal
-      if: inputs.heal == 'true' && inputs.browser != '' && steps.replay.outputs.exit-code == '0'
+    - name: Keep the passing journeys
+      if: (inputs.heal == 'true' || inputs.browser-affected == 'true') && steps.replay.outputs.whole == 'true' && inputs.browser != '' && steps.replay.outputs.exit-code == '0'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -257,7 +284,7 @@ runs:
       run: rm -rf "$OUT-passing" && cp -R "$OUT" "$OUT-passing"
 
     - name: Cache the passing journeys
-      if: inputs.heal == 'true' && inputs.browser != '' && steps.replay.outputs.exit-code == '0'
+      if: (inputs.heal == 'true' || inputs.browser-affected == 'true') && steps.replay.outputs.whole == 'true' && inputs.browser != '' && steps.replay.outputs.exit-code == '0'
       uses: actions/cache/save@v4
       with:
         path: ${{ inputs.working-directory }}/${{ inputs.out }}-passing
