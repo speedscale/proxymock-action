@@ -127,6 +127,32 @@ jobs:
 
 The `if` waits for the deployment to be ready and skips production deployments, which would get the recorded requests, writes included, with mocks off; adjust it if your host names production differently. The action also refuses to test a deployment marked production unless `test-against` names it. `mock: false` lets the preview's own backend answer; leave `mock` on to answer the frontend's API calls from the recording. A preview behind deployment protection needs its bypass header, for example `extraHTTPHeaders` in the journeys' `playwright.config` set from a secret in the job's environment. `check` and the pull request lookup need a proxymock release with `proxymock ci check`.
 
+### Run only the affected journeys
+
+With `browser-affected: true`, a pull request runs only the journeys its changes can affect. The summary and the pull request comment list the ones left out and why. It goes by the source files, API calls and pages each journey reached in the newest run where every journey ran and passed. A journey it cannot judge runs, such as a new one, and so does every journey after a change to backend code, unless a rule in `proxymock/browser-change-rules.json` says which calls that code answers. See [Run only the journeys a change can affect](https://docs.speedscale.com/guides/browser-journeys/affected-journeys/).
+
+```yaml
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  journeys:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: speedscale/proxymock-action@v1
+        with:
+          api-key: ${{ secrets.SPEEDSCALE_API_KEY }}
+          app-command: npm run dev
+          app-port: 5173
+          browser: e2e/journeys
+          browser-affected: true
+```
+
+The action keeps that run in the Actions cache. Run the workflow on your default branch too, as above, so a new pull request has one to go by; a push there always runs every journey. Source files are matched when a dev server such as Vite serves them one by one, so test the dev server rather than a built bundle. The changes are counted from the commit the branch shares with its base, and the action fetches the history when the checkout is shallow. It cannot be combined with `browser-shard`, and it needs a proxymock release that has `proxymock journeys affected`.
+
 ### Heal moved elements as a pull request
 
 When a redesign moves a button or link, journeys fail on a locator that no longer finds its element. With `heal: true`, the action runs [`proxymock journeys heal`](https://docs.speedscale.com/guides/browser-journeys/explore-and-heal/) after a failed browser replay. It accepts a new locator only when the journey then passes and makes the same API calls as in the newest run where it passed. The fix comes back as a pull request into the branch that failed, from the branch `proxymock/heal/<branch>`, and a later run updates that pull request instead of opening another.
@@ -189,6 +215,7 @@ Journeys that call `toHaveScreenshot` fail when the page no longer matches its b
 | `browser-fail-on-flaky` | `false` | Count a journey that passed only on a retry as failed. |
 | `browser-video` | journeys' config | `off`, `on`, `retain-on-failure` or `on-first-retry`. |
 | `browser-shard` | | One share of the journeys as `INDEX/TOTAL`, such as `2/4`. |
+| `browser-affected` | `false` | On a pull request, run only the journeys its changes can affect, and report the ones left out and why. |
 | `browser-args` | | More `proxymock replay` flags, such as `--browser-viewport 1280x720`. |
 | `screenshots-pr` | `false` | When journeys fail on a screenshot comparison, open a pull request with the new images as baselines: merge to accept, close to reject. |
 | `check` | `false` | Report the result as a check run named proxymock on the tested commit. Needs `checks: write`. |
